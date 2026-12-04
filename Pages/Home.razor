@@ -1,0 +1,385 @@
+@page "/"
+@inject SpotStore Store
+
+<PageTitle>Spots to Try</PageTitle>
+<header class="site-header">
+    <div class="shell header-content">
+        <a class="wordmark" href="./"><span class="brand-icon" aria-hidden="true">✦</span> Spots to Try</a>
+        @if (Store.IsPreview)
+        {
+            <span class="preview-badge">Local preview</span>
+        }
+        else if (Store.IsSignedIn)
+        {
+            <button class="text-button" disabled="@busy" @onclick="SignOutAsync">Sign out</button>
+        }
+    </div>
+</header>
+
+<main class="shell">
+    <header class="hero">
+        <div>
+            <h1>Spots to Try<span>.</span></h1>
+            <p>Your next coffee, trail, or table in Colorado Springs and Denver.</p>
+        </div>
+        @if (loaded && draft is null)
+        {
+            <button class="primary" disabled="@busy" @onclick="AddSpot"><span aria-hidden="true">+</span> Add a spot</button>
+        }
+    </header>
+
+    @if (message.Length > 0)
+    {
+        <p class="feedback" role="alert">@message</p>
+    }
+    @if (!initialized)
+    {
+        <p role="status">Loading your list…</p>
+    }
+    else if (configReady && !Store.IsSignedIn)
+    {
+        <section class="panel login-panel">
+            <h2>Sign in</h2>
+            <form @onsubmit="SignInAsync">
+                <label>Email <input type="email" autocomplete="email" required @bind="email" @bind:event="oninput" /></label>
+                <label>Password <input type="password" autocomplete="current-password" required @bind="password" @bind:event="oninput" /></label>
+                <button type="submit" class="primary" disabled="@busy">Sign in</button>
+            </form>
+        </section>
+    }
+    else if (configReady && !loaded)
+    {
+        <button class="primary" disabled="@busy" @onclick="() => RunAsync(LoadAsync)">Reload list</button>
+    }
+    else if (loaded)
+    {
+        @if (Store.IsPreview)
+        {
+            <p class="preview-note">Example spots and edits are saved in this browser. Connect Supabase to start your private list.</p>
+        }
+        <div class="workspace">
+            <section aria-labelledby="list-title">
+                @if (draft is { } spot)
+                {
+                    <section class="panel editor" aria-labelledby="editor-title">
+                        <div class="section-head">
+                            <h2 id="editor-title">@(Editing ? "Edit spot" : "Add a spot")</h2>
+                            <button class="text-button" disabled="@busy" @onclick="CloseEditor">Cancel</button>
+                        </div>
+                        <form @onsubmit="SaveSpotAsync">
+                            <label>Spot name <input @ref="nameInput" required maxlength="120" @bind="spot.Name" @bind:event="oninput" placeholder="e.g. A coffee shop or trailhead" /></label>
+                            <div class="form-columns">
+                                <label>Area
+                                    <select @bind="spot.Area">
+                                        @foreach (var region in Areas) { <option>@region</option> }
+                                    </select>
+                                </label>
+                                <label>Category
+                                    <select @bind="spot.Category">
+                                        @foreach (var kind in Categories) { <option>@kind</option> }
+                                    </select>
+                                </label>
+                            </div>
+                            <label>Address <input maxlength="240" @bind="spot.Address" @bind:event="oninput" placeholder="Street address or trailhead, city, CO" /></label>
+                            <label>Notes <textarea rows="3" maxlength="1500" @bind="spot.Notes" @bind:event="oninput" placeholder="What made you want to go?"></textarea></label>
+                            <label class="check"><input type="checkbox" @bind="spot.Visited" /> I’ve visited</label>
+                            @if (spot.Visited)
+                            {
+                                <label>My rating
+                                    <select @bind="spot.Rating">
+                                        <option value="">No rating yet</option>
+                                        @for (var stars = 1; stars <= 5; stars++)
+                                        {
+                                            <option value="@stars">@stars @(stars == 1 ? "star" : "stars")</option>
+                                        }
+                                    </select>
+                                </label>
+                            }
+                            <div class="form-actions">
+                                <button class="primary" type="submit" disabled="@busy">Save spot</button>
+                                @if (Editing && !confirmDelete)
+                                {
+                                    <button class="text-button danger" type="button" disabled="@busy" @onclick="() => confirmDelete = true">Delete…</button>
+                                }
+                            </div>
+                        </form>
+                        @if (confirmDelete)
+                        {
+                            <div class="delete-confirm">
+                                <span>Remove this spot from your list?</span>
+                                <button class="text-button" disabled="@busy" @onclick="() => confirmDelete = false">Keep spot</button>
+                                <button class="text-button danger" disabled="@busy" @onclick="DeleteSpotAsync">Delete spot</button>
+                            </div>
+                        }
+                    </section>
+                }
+                <div class="section-head list-head">
+                    <h2 id="list-title">My spots</h2>
+                    <span class="count">@spots.Count @(spots.Count == 1 ? "spot" : "spots")</span>
+                </div>
+                <div class="area-tabs" role="group" aria-label="Filter by area">
+                    @foreach (var region in AreaFilters)
+                    {
+                        <button type="button" aria-pressed="@(area == region ? "true" : "false")"
+                                @onclick="() => area = region">@region</button>
+                    }
+                </div>
+                <div class="filters">
+                    <input aria-label="Search spots" type="search" placeholder="Search spots…" @bind="search" @bind:event="oninput" />
+                    <select aria-label="Filter by visit status" @bind="status">
+                        <option>All statuses</option><option>Want to try</option><option>Visited</option>
+                    </select>
+                    <select aria-label="Filter by category" @bind="category">
+                        <option>All categories</option>
+                        @foreach (var kind in Categories) { <option>@kind</option> }
+                    </select>
+                </div>
+
+                @{ var filtered = spots.Where(MatchesFilters).ToList(); }
+                @if (filtered.Count == 0)
+                {
+                    <p class="empty">@(spots.Count == 0 ? "Your list is empty. Add a spot you’d like to try." : "No spots match these filters.")</p>
+                }
+                else
+                {
+                    <ul class="spot-list">
+                        @foreach (var item in filtered)
+                        {
+                            <li class="spot-row" @key="item.Id">
+                                <span class="category-icon @item.Category.ToLowerInvariant()" aria-hidden="true">@CategoryIcon(item.Category)</span>
+                                <div class="spot-content">
+                                    <div class="spot-meta">@item.Area <span aria-hidden="true">·</span> @item.Category</div>
+                                    <h3>@item.Name</h3>
+                                    @if (item.Address.Length > 0) { <div class="address">@item.Address</div> }
+                                    @if (item.Notes.Length > 0) { <p class="notes">@item.Notes</p> }
+                                    @if (item.Address.Length > 0)
+                                    {
+                                        <div class="directions">
+                                            @if (origins.HomeAddress.Length > 0)
+                                            {
+                                                <a href="@Directions(origins.HomeAddress, item.Address)" target="_blank" rel="noopener noreferrer">From home ↗</a>
+                                            }
+                                            @if (origins.ParentsAddress.Length > 0)
+                                            {
+                                                <a href="@Directions(origins.ParentsAddress, item.Address)" target="_blank" rel="noopener noreferrer">From parents’ ↗</a>
+                                            }
+                                            @if (!HasOrigins)
+                                            {
+                                                <a href="@Directions("", item.Address)" target="_blank" rel="noopener noreferrer">Directions ↗</a>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                                <div class="spot-actions">
+                                    <span class="status @(item.Visited ? "visited" : "")">@(item.Visited ? "Visited" : "Want to try")</span>
+                                    @if (item.Rating is int rating)
+                                    {
+                                        <span class="rating" role="img" aria-label="@rating out of 5 stars">@(new string('★', rating))<span>@(new string('☆', 5 - rating))</span></span>
+                                    }
+                                    <button type="button" class="text-button" aria-label="Edit @item.Name" disabled="@busy" @onclick="() => EditSpot(item)">Edit</button>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                }
+            </section>
+            <aside aria-label="Travel planning">
+                <section class="panel origins">
+                    <div class="section-head">
+                        <h2>Starting points</h2>
+                        @if (originDraft is null)
+                        {
+                            <button class="text-button" disabled="@busy" @onclick="() => originDraft = origins with { }">@(HasOrigins ? "Edit" : "Add")</button>
+                        }
+                    </div>
+                    @if (originDraft is { } locations)
+                    {
+                        <form @onsubmit="SaveOriginsAsync">
+                            <label>Home <input maxlength="240" @bind="locations.HomeAddress" @bind:event="oninput" placeholder="Street address, city, CO" /></label>
+                            <label>Parents’ place <input maxlength="240" @bind="locations.ParentsAddress" @bind:event="oninput" placeholder="Street address, city, CO" /></label>
+                            <div class="form-actions">
+                                <button class="primary" type="submit" disabled="@busy">Save</button>
+                                <button class="text-button" disabled="@busy" type="button" @onclick="() => originDraft = null">Cancel</button>
+                            </div>
+                        </form>
+                    }
+                    else
+                    {
+                        <p>Save your starting addresses to check drive times to each spot in Google Maps.</p>
+                        <dl>
+                            <div><dt>Home</dt><dd>@OriginState(origins.HomeAddress)</dd></div>
+                            <div><dt>Parents’ place</dt><dd>@OriginState(origins.ParentsAddress)</dd></div>
+                        </dl>
+                        @if (origins.HomeAddress.Length > 0 && origins.ParentsAddress.Length > 0)
+                        {
+                            <a class="route-link" href="@Directions(origins.HomeAddress, origins.ParentsAddress)" target="_blank" rel="noopener noreferrer">Home to parents’ place ↗</a>
+                        }
+                    }
+                </section>
+            </aside>
+        </div>
+    }
+</main>
+
+@code {
+    private static readonly string[] Areas = ["Colorado Springs", "Denver Metro"];
+    private static readonly string[] AreaFilters = ["All areas", .. Areas];
+    private static readonly string[] Categories = ["Coffee", "Restaurant", "Trail", "Other"];
+    private List<Spot> spots = [];
+    private Origins origins = new();
+    private Spot? draft;
+    private Origins? originDraft;
+    private string area = "All areas";
+    private string status = "All statuses";
+    private string category = "All categories";
+    private string search = "";
+    private string email = "";
+    private string password = "";
+    private string message = "";
+    private bool initialized;
+    private bool configReady;
+    private bool loaded;
+    private bool busy;
+    private bool confirmDelete;
+    private bool focusEditor;
+    private ElementReference nameInput;
+
+    private bool Editing => spots.Any(item => item.Id == draft?.Id);
+    private bool HasOrigins => origins.HomeAddress.Length > 0 || origins.ParentsAddress.Length > 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RunAsync(async () =>
+        {
+            await Store.RestoreAsync();
+            configReady = true;
+            if (Store.IsSignedIn) await LoadAsync();
+        });
+        initialized = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusEditor) return;
+        focusEditor = false;
+        await nameInput.FocusAsync();
+    }
+
+    private bool MatchesFilters(Spot item)
+    {
+        var query = search.Trim();
+        return (area == "All areas" || item.Area == area)
+            && (status == "All statuses" || item.Visited == (status == "Visited"))
+            && (category == "All categories" || item.Category == category)
+            && (query.Length == 0
+                || item.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || item.Address.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || item.Notes.Contains(query, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task LoadAsync()
+    {
+        spots = await Store.LoadSpotsAsync();
+        origins = await Store.LoadOriginsAsync();
+        loaded = true;
+    }
+
+    private Task SignInAsync() => RunAsync(async () =>
+    {
+        await Store.SignInAsync(email.Trim(), password);
+        password = "";
+        await LoadAsync();
+    });
+
+    private Task SignOutAsync() => RunAsync(Store.SignOutAsync);
+
+    private void AddSpot() => EditSpot(new() { Area = area == "All areas" ? Areas[0] : area });
+
+    private void EditSpot(Spot item)
+    {
+        message = "";
+        confirmDelete = false;
+        draft = item with { };
+        focusEditor = true;
+    }
+
+    private void CloseEditor()
+    {
+        draft = null;
+        confirmDelete = false;
+    }
+
+    private Task SaveSpotAsync() => RunAsync(async () =>
+    {
+        if (draft is not { } item) return;
+        item.Name = item.Name.Trim();
+        if (item.Name.Length == 0) throw new InvalidOperationException("Enter a spot name.");
+        item.Address = item.Address.Trim();
+        item.Notes = item.Notes.Trim();
+        if (!item.Visited) item.Rating = null;
+
+        var updated = spots.Where(spot => spot.Id != item.Id).Append(item)
+            .OrderByDescending(spot => spot.CreatedAt).ToList();
+        await Store.SaveSpotAsync(item, updated);
+        spots = updated;
+        CloseEditor();
+    });
+
+    private Task DeleteSpotAsync() => RunAsync(async () =>
+    {
+        if (draft is not { } item) return;
+        var updated = spots.Where(spot => spot.Id != item.Id).ToList();
+        await Store.DeleteSpotAsync(item.Id, updated);
+        spots = updated;
+        CloseEditor();
+    });
+
+    private Task SaveOriginsAsync() => RunAsync(async () =>
+    {
+        if (originDraft is not { } locations) return;
+        locations.HomeAddress = locations.HomeAddress.Trim();
+        locations.ParentsAddress = locations.ParentsAddress.Trim();
+        await Store.SaveOriginsAsync(locations);
+        origins = locations;
+        originDraft = null;
+    });
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        message = "";
+        try { await action(); }
+        catch (InvalidOperationException error) { message = error.Message; }
+        catch (HttpRequestException) { message = "Could not reach Supabase. Check your connection and try again."; }
+        catch (JSException) { message = "Browser storage is unavailable. Check your browser settings and try again."; }
+        finally
+        {
+            if (!Store.IsSignedIn)
+            {
+                loaded = false;
+                spots = [];
+                origins = new();
+                originDraft = null;
+                CloseEditor();
+            }
+            busy = false;
+        }
+    }
+
+    private static string Directions(string from, string to)
+    {
+        var origin = from.Length == 0 ? "" : $"&origin={Uri.EscapeDataString(from)}";
+        return $"https://www.google.com/maps/dir/?api=1&travelmode=driving{origin}&destination={Uri.EscapeDataString(to)}";
+    }
+
+    private static string OriginState(string address) => address.Length > 0 ? "Saved" : "Not set";
+
+    private static string CategoryIcon(string kind) => kind switch
+    {
+        "Coffee" => "☕︎",
+        "Restaurant" => "♨",
+        "Trail" => "▲",
+        _ => "✦"
+    };
+}
